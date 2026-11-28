@@ -10,6 +10,7 @@ them on one plot, and exports a minimum-phase impulse response WAV.
 import argparse
 import os
 import pathlib
+import warnings
 from typing import TypedDict
 
 import matplotlib.pyplot as plt
@@ -74,7 +75,7 @@ def slice_suite_sections(
     gap_ms: float = 100,
     pause_after_sines_s: float = 1.0,
     noise_s: float = 5.0,
-    pause_after_noise_s: float = 1.0,
+    pause_after_silent_s: float = 1.0,
     silent_s: float = 5.0,
     edge_trim_s: float = 0.25,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
@@ -91,10 +92,10 @@ def slice_suite_sections(
         )
     if hold_ms + gap_ms <= 0:
         raise ValueError("hold_ms + gap_ms must be positive")
-    if pause_after_sines_s < 0 or pause_after_noise_s < 0:
+    if pause_after_sines_s < 0 or pause_after_silent_s < 0:
         raise ValueError(
             "pauses must be non-negative, got "
-            f"{pause_after_sines_s} and {pause_after_noise_s}"
+            f"{pause_after_sines_s} and {pause_after_silent_s}"
         )
     if noise_s < 0 or silent_s < 0:
         raise ValueError(
@@ -103,11 +104,14 @@ def slice_suite_sections(
     if edge_trim_s < 0:
         raise ValueError(f"edge_trim_s must be non-negative, got {edge_trim_s}")
 
+    # Section order is stepped sine, silent floor, then the audible noise
+    # burst.  Ending on the burst makes it obvious that the silent-floor
+    # section is not the end of the take.
     sines_end_s = (num_notes * hold_ms + (num_notes - 1) * gap_ms) / 1000.0
-    noise_start_s = sines_end_s + pause_after_sines_s
-    noise_end_s = noise_start_s + noise_s
-    silent_start_s = noise_end_s + pause_after_noise_s
+    silent_start_s = sines_end_s + pause_after_sines_s
     silent_end_s = silent_start_s + silent_s
+    noise_start_s = silent_end_s + pause_after_silent_s
+    noise_end_s = noise_start_s + noise_s
 
     sines_seg = audio[: round(sines_end_s * sr)]
     noise_seg = audio[
@@ -120,6 +124,20 @@ def slice_suite_sections(
             (silent_end_s - edge_trim_s) * sr
         )
     ]
+    # Captures recorded with the pre-2026 section order (noise before
+    # silent floor) slice cleanly but produce swapped measurements with no
+    # error.  The silent floor is always the quieter of the two segments;
+    # a warning is much cheaper than a subtle mis-analysis.
+    if noise_seg.size and silent_seg.size:
+        noise_rms = float(np.sqrt(np.mean(noise_seg**2)))
+        silent_rms = float(np.sqrt(np.mean(silent_seg**2)))
+        if silent_rms > noise_rms:
+            warnings.warn(
+                "the silent-floor segment is louder than the noise-burst "
+                "segment; the capture may use a legacy section order "
+                "(noise before silent floor) or have swapped sections",
+                stacklevel=2,
+            )
     return sines_seg, noise_seg, silent_seg
 
 

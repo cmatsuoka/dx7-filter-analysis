@@ -1,10 +1,85 @@
 #!/usr/bin/env python3
-"""Build a DX7 32-voice SysEx test bank for filter and DAC analysis.
+"""Build the DX7 calibration voices for filter and DAC analysis.
 
 Packs calibration voices (pure sines at several levels, an LFO sweep, an
 inharmonic-FM noise source, and a silent floor patch) into a bulk-dump .syx
-file.
+file, and exposes the raw packed voices plus a single-voice SysEx encoder so
+the MIDI generator can embed them without touching the local patch bank.
 """
+
+
+def normparm(value: int, maximum: int) -> int:
+    """Normalise a 7-bit parameter to the DX7's native range."""
+    if value <= maximum:
+        return value
+    return value * maximum // 255
+
+
+def unpack_voice(packed: bytes | bytearray, offset: int = 0) -> bytearray:
+    """Expand one 128-byte packed voice into the 155-byte DX7 dump order."""
+    if len(packed) - offset < 128:
+        raise ValueError("packed voice must be at least 128 bytes")
+
+    out = bytearray(155)
+    for op in range(6):
+        base = offset + op * 17
+        for i in range(11):
+            out[op * 21 + i] = normparm(packed[base + i] & 0x7F, 99)
+
+        curves = packed[base + 11] & 0x0F
+        det_rs = packed[base + 12] & 0x7F
+        kvs_ams = packed[base + 13] & 0x1F
+        coarse_mode = packed[base + 15] & 0x3F
+
+        out[op * 21 + 11] = curves & 0x03
+        out[op * 21 + 12] = (curves >> 2) & 0x03
+        out[op * 21 + 13] = det_rs & 0x07
+        out[op * 21 + 14] = kvs_ams & 0x03
+        out[op * 21 + 15] = (kvs_ams >> 2) & 0x07
+        out[op * 21 + 16] = packed[base + 14] & 0x7F
+        out[op * 21 + 17] = coarse_mode & 0x01
+        out[op * 21 + 18] = (coarse_mode >> 1) & 0x1F
+        out[op * 21 + 19] = packed[base + 16] & 0x7F
+        out[op * 21 + 20] = (det_rs >> 3) & 0x7F
+
+    for i in range(8):
+        out[126 + i] = normparm(packed[offset + 102 + i] & 0x7F, 99)
+    out[134] = normparm(packed[offset + 110] & 0x1F, 31)
+
+    oks_fb = packed[offset + 111] & 0x0F
+    lpms_lfw_lks = packed[offset + 116] & 0x7F
+
+    out[135] = oks_fb & 0x07
+    out[136] = oks_fb >> 3
+    out[137] = packed[offset + 112] & 0x7F
+    out[138] = packed[offset + 113] & 0x7F
+    out[139] = packed[offset + 114] & 0x7F
+    out[140] = packed[offset + 115] & 0x7F
+    out[141] = lpms_lfw_lks & 0x01
+    out[142] = (lpms_lfw_lks >> 1) & 0x07
+    out[143] = lpms_lfw_lks >> 4
+    out[144] = packed[offset + 117] & 0x7F
+    for i in range(10):
+        out[145 + i] = packed[offset + 118 + i] & 0x7F
+    return out
+
+
+def build_voice_sysex(voice: bytes | bytearray) -> bytes:
+    """Wrap a packed voice in a DX7 single-voice dump message.
+
+    A single-voice dump loads the edit buffer instead of overwriting a slot
+    in the local 32-voice bank, which is exactly what the self-contained
+    test MIDI needs.
+    """
+    if len(voice) != 128:
+        raise ValueError(f"voice must be 128 bytes, got {len(voice)}")
+    payload = unpack_voice(voice)
+    checksum = (-sum(payload)) & 0x7F
+    return bytes(
+        [0xF0, 0x43, 0x00, 0x00, 0x01, 0x1B]
+        + list(payload)
+        + [checksum, 0xF7]
+    )
 
 
 def make_dx7_voice(name: str, op_levels: list[int], op_modes: list[int],
@@ -200,8 +275,8 @@ def build_sysex_bank(voices: list[bytearray],
 
 
 # --- Define Test Patches ---
-def main() -> None:
-    voices = [
+def build_voices() -> list[bytearray]:
+    return [
         # 1. Pure Sine 99 (for chromatic stepped-sine capture at full level)
         # Carrier OP1 uses coarse ratio 2 (one octave up) to reach higher
         # frequencies in the analysis.
@@ -226,7 +301,29 @@ def main() -> None:
         make_dx7_voice("SILENT FLR", [0, 0, 0, 0, 0, 0], [0]*6, [1]*6, [0]*6, [7]*6),
     ]
 
+
+SINGLE_VOICE_FILES = {
+    "sine_lvl99.syx": 0,
+    "silent_flr.syx": 5,
+    "noise_fm.syx": 4,
+}
+
+
+def write_single_voice_files(
+    voices: list[bytearray],
+    destinations: dict[str, int] = SINGLE_VOICE_FILES,
+) -> None:
+    for filename, index in destinations.items():
+        syx = build_voice_sysex(voices[index])
+        with open(filename, "wb") as f:
+            f.write(syx)
+        print(f"Saved {filename} ({len(syx)} bytes)")
+
+
+def main() -> None:
+    voices = build_voices()
     build_sysex_bank(voices)
+    write_single_voice_files(voices)
 
 
 if __name__ == "__main__":

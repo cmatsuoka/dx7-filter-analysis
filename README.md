@@ -12,7 +12,17 @@ To measure this stage accurately without tapping internal PCB traces, this workf
 
 ## Available Test Patches
 
-The calibration SysEx bank (`dx7_calibration_bank.syx`) contains six diagnostic patches designed to isolate specific linear and nonlinear behaviors of the DAC and analog filter:
+The calibration voices are embedded directly in `dx7_full_test_suite.mid` as
+single-voice SysEx dumps, so no patch bank needs to be loaded and no stored
+voice is overwritten. The self-contained suite uses three of the six voices
+(`SINE LVL99`, `SILENT FLR`, and `NOISE FM`). Those three are also provided
+as individual single-voice files for the manual fallback workflow, and the
+full set below is available in the bulk bank (`dx7_calibration_bank.syx`).
+
+Loading the bulk `dx7_calibration_bank.syx` as a 32-voice bank will replace
+all internal voices; the embedded MIDI and the per-patch single-voice files
+avoid that. The six diagnostic patches isolate specific linear and nonlinear
+behaviors of the DAC and analog filter:
 
 1. **`SINE LVL99` - Full-Scale Pure Sine**
    * **What it is:** A single, unmodulated sine carrier (Operator 1 in Algorithm 32 at Output Level `99`, coarse ratio `2`) with an instant gate envelope and zero vibrato.
@@ -37,6 +47,61 @@ The calibration SysEx bank (`dx7_calibration_bank.syx`) contains six diagnostic 
 
 ---
 
+## Recording Methods
+
+Use **exactly one** of the two methods for a submission. Do not mix them in
+the same capture.
+
+### Method 1: Self-contained MIDI (recommended for convenience)
+
+Use this if your MIDI player and interface forward SysEx messages. Play
+`dx7_full_test_suite.mid` from start to finish. The file embeds the three
+required voices as single-voice SysEx dumps, which load the DX7 edit buffer
+without overwriting any stored patch. Each dump is sent 500 ms before its
+section, and the sections run in this order:
+
+1. Stepped sine (`SINE LVL99`)
+2. Silent floor (`SILENT FLR`)
+3. Inharmonic noise (`NOISE FM`)
+
+Do not load any `.syx` file for this method. If the voice does not change or
+the later sections are wrong, your player is probably filtering SysEx; use
+Method 2 instead.
+
+### Method 2: Manual per-patch takes (maximum control, no SysEx in the MIDI)
+
+Use this if your player cannot send SysEx, or if you want to load each voice
+explicitly. Send each single-voice file to the DX7 with a SysEx librarian or
+editor, then record three separate takes, always at the same gain and sample
+rate:
+
+| Load this single-voice file | Record this MIDI file |
+| --- | --- |
+| `sine_lvl99.syx` | `dx7_sine_sweep.mid` |
+| `silent_flr.syx` | `dx7_silent_hold.mid` |
+| `noise_fm.syx` | `dx7_noise_burst.mid` |
+
+The `.syx` files are single-voice dumps, so they load the edit buffer and do
+not overwrite an internal patch. Wait about half a second after loading a
+voice before starting playback. When all three takes are recorded, join them
+with the exact section timing expected by the analyzer:
+
+```sh
+python tools/concat_dx7_suite.py SINE.wav SILENT.wav NOISE.wav suite.wav
+```
+
+Analyze `suite.wav` as usual. The helper trims each take to its content and
+inserts the required pauses.
+
+To regenerate the test files, run the generators from the repository root
+(`dx7_full_test_suite.mid`, the three `.syx` files, and the fallback MIDIs):
+
+```sh
+python tools/generate_dx7_test_bank.py && python tools/generate_dx7_test_midi.py
+```
+
+---
+
 ## Recording a Real DX7
 
 A short checklist for anyone with access to hardware. Follow it exactly so your captures are comparable with the simulators and with other contributors.
@@ -45,7 +110,8 @@ A short checklist for anyone with access to hardware. Follow it exactly so your 
 * Warm the unit up for ~10 minutes so the analog stage is stable.
 * Set the volume knob to maximum (or a marked position) and leave it there for every take, adjust level only at the interface.
 * **DX7II:** select **Single** voice mode, disable **Dual/Split**, and center **Pan**.
-* **DX7 Mark I:** use the single-operator patches from the bank as-is to avoid internal digital summing overflow.
+* Set the DX7's MIDI receive channel to **1**: the test files use channel 1 and SysEx device number 0.
+* **DX7 Mark I:** use the single-operator calibration voices as-is to avoid internal digital summing overflow.
 
 **2. Prepare the interface**
 * Sample rate **96 kHz**, bit depth **24-bit**, save as `.wav` or `.flac` (lossless).
@@ -58,13 +124,11 @@ A short checklist for anyone with access to hardware. Follow it exactly so your 
 * Set gain **once** and do not touch it again during the take. The quieter patches, the noise burst, and the silent-floor section must all be recorded at this same setting so their relative levels stay meaningful.
 
 **4. Record**
-* Play `dx7_full_test_suite.mid` from start to finish in a single continuous pass; the stepped sines, the 5 s noise burst, and the 5 s silent-floor hold are all captured in that one take.
+* Use one of the two recording methods above. Method 1 captures everything in
+  a single continuous pass, while Method 2 records three separate files.
 
 **5. Submit**
-* Submit the raw file as `.wav` or `.flac`. Do not normalize, edit, gate, or denoise it. All normalization and analysis happen downstream.
+* Submit the raw suite file as `.wav` or `.flac`. Do not normalize, edit, gate,
+  or denoise it. All normalization and analysis happen downstream.
 
-#### THD validity
-THD is only plotted while it is meaningful. A point is omitted (set to `NaN`) when the fundamental has fallen more than `--thd-min-level-db` (default `40`) below the passband reference estimated below `--thd-ref-max-hz` (default `2000`), or when its harmonics no longer fit below `--thd-nyquist` (default `24548`, the DX7's native Nyquist). This suppresses the noise-dominated ratio that appears once the output filter has cut the carrier, and the aliased "harmonics" that VDX7/msfa render above their native band.
-
-The analyzer script ends with `plt.show()`. On a headless machine set `MPLBACKEND=Agg` to write the PNG without opening a window.
 
